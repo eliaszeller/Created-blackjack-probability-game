@@ -1,0 +1,2173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BlackJack Analytics — Real-Time Probability Table</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* =====================================================================
+   DESIGN TOKENS
+   Theme: casino felt table. Deep green + gold, not a generic dark UI —
+   chosen because the subject IS a casino table.
+   ===================================================================== */
+:root {
+    --felt: #0b3d2e;
+    --felt-dark: #062017;
+    --felt-light: #0f4a38;
+    --gold: #d4af37;
+    --gold-soft: rgba(212, 175, 55, 0.35);
+    --cream: #f5f0e6;
+    --red-suit: #d8433d;
+    --panel-bg: rgba(255, 255, 255, 0.06);
+    --panel-border: rgba(212, 175, 55, 0.28);
+    --text-dim: rgba(245, 240, 230, 0.62);
+    --win: #4fd18b;
+    --loss: #e2564f;
+    --push: #d4af37;
+    --font-display: "Playfair Display", serif;
+    --font-body: "Inter", sans-serif;
+    --font-mono: "JetBrains Mono", monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+    background:
+        radial-gradient(ellipse 1200px 700px at 50% -10%, var(--felt-light), var(--felt) 60%, var(--felt-dark) 100%);
+    color: var(--cream);
+    font-family: var(--font-body);
+    min-height: 100vh;
+    padding: 1.5rem;
+}
+
+.wrap {
+    max-width: 1200px;
+    margin: 0 auto;
+}
+
+/* ---------- Header ---------- */
+.app-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--panel-border);
+}
+
+.app-header h1 {
+    font-family: var(--font-display);
+    font-size: 1.7rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
+.app-header .subtitle {
+    font-size: 0.85rem;
+    color: var(--text-dim);
+    margin-top: 0.2rem;
+}
+
+.header-stats {
+    display: flex;
+    gap: 1.2rem;
+    flex-wrap: wrap;
+}
+
+.header-stat {
+    text-align: right;
+}
+
+.header-stat .label {
+    font-family: var(--font-mono);
+    font-size: 0.62rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+}
+
+.header-stat .value {
+    font-family: var(--font-mono);
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: var(--gold);
+}
+
+/* ---------- Layout ---------- */
+.layout {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr;
+    gap: 1.5rem;
+}
+
+@media (max-width: 920px) {
+    .layout { grid-template-columns: 1fr; }
+}
+
+.panel {
+    background: var(--panel-bg);
+    border: 1px solid var(--panel-border);
+    border-radius: 14px;
+    padding: 1.3rem 1.4rem;
+    margin-bottom: 1.2rem;
+}
+
+.panel__title {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--gold);
+    margin-bottom: 0.9rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+/* ---------- Deck / shoe visual ---------- */
+.deck-area {
+    display: flex;
+    justify-content: center;
+    padding-bottom: 1.6rem;
+    margin-bottom: 0.6rem;
+    border-bottom: 1px dashed rgba(255,255,255,0.08);
+}
+
+.deck-stack {
+    position: relative;
+    width: 56px;
+    height: 78px;
+}
+
+.deck-layer {
+    position: absolute;
+    inset: 0;
+    border-radius: 7px;
+    background: repeating-linear-gradient(135deg, var(--felt-light), var(--felt-light) 6px, var(--felt-dark) 6px, var(--felt-dark) 12px);
+    border: 2px solid var(--gold-soft);
+    box-shadow: 0 3px 8px rgba(0,0,0,0.4);
+}
+.deck-layer:nth-child(1) { transform: translate(0, 0); }
+.deck-layer:nth-child(2) { transform: translate(2px, -2px); }
+.deck-layer:nth-child(3) { transform: translate(4px, -4px); }
+
+.deck-count-badge {
+    position: absolute;
+    bottom: -24px;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--gold);
+    background: rgba(0,0,0,0.35);
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--panel-border);
+}
+
+/* The card that visually travels from the deck to a seat. Positioned
+   `fixed` (viewport coordinates) so its start/end points can be
+   computed directly from getBoundingClientRect() of the deck and the
+   destination seat, independent of any scrolling/layout container. */
+.flying-card {
+    position: fixed;
+    z-index: 500;
+    pointer-events: none;
+    top: 0;
+    left: 0;
+}
+
+/* ---------- The table itself: dealer + seats in a semicircle ----------
+   Real blackjack tables are a curved arc: the dealer stands at the flat
+   top edge, and players sit around the curved near edge, facing in.
+   We approximate that with absolute positioning: seats near the middle
+   of the arc sit closer to the dealer (higher up); seats at the outer
+   edges curve away and down, exactly like a real table's felt curve.
+   The human's own seat is anchored front-and-center and visually
+   emphasized (gold border), matching the classic single-player-at-a-
+   table perspective. */
+.table-oval {
+    position: relative;
+    min-height: 520px;
+    background: radial-gradient(ellipse 700px 480px at 50% 0%, var(--felt-light), var(--felt) 55%, var(--felt-dark) 100%);
+    border: 3px solid var(--gold-soft);
+    border-radius: 24px 24px 200px 200px / 24px 24px 110px 110px;
+    padding: 1.4rem 1rem 2rem;
+    overflow: visible;
+}
+
+.seat {
+    position: absolute;
+    width: 128px;
+    text-align: center;
+}
+
+.seat__label {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    margin-bottom: 0.4rem;
+}
+
+.seat__name { font-weight: 600; color: var(--cream); font-size: 0.82rem; }
+
+.seat__status {
+    font-family: var(--font-mono);
+    font-size: 0.64rem;
+    padding: 0.1rem 0.45rem;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.08);
+    color: var(--text-dim);
+}
+.seat__status.win { background: rgba(79,209,139,0.2); color: var(--win); }
+.seat__status.loss { background: rgba(226,86,79,0.2); color: var(--loss); }
+.seat__status.push { background: rgba(212,175,55,0.2); color: var(--push); }
+
+.seat__cards, .seat .cards-row {
+    display: flex;
+    gap: 0.3rem;
+    min-height: 56px;
+    justify-content: center;
+}
+
+/* Dealer: top-center, the arc's "flat edge" */
+.seat--dealer {
+    left: 50%;
+    top: 6px;
+    transform: translateX(-50%);
+    width: 190px;
+}
+.seat--dealer .hand-total { font-family: var(--font-mono); font-weight: 700; }
+
+/* 2 AI seats flanking the dealer, symmetric on either side — Sam
+   on the left, Devon on the right, both curving slightly down and
+   away from the dealer like the edge of a real table. */
+#ai-seat-0 { left: 8%;  top: 145px; }               /* Sam   */
+#ai-seat-1 { right: 8%; left: auto; top: 145px; }   /* Devon */
+
+/* Human seat: front-and-center, closest to the viewer, emphasized */
+.seat--human {
+    left: 50%;
+    top: 305px;
+    transform: translateX(-50%);
+    width: 240px;
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px solid var(--gold-soft);
+    border-radius: 12px;
+    padding: 0.7rem 0.8rem 0.9rem;
+}
+.seat--human .seat__name { color: var(--gold); font-size: 0.95rem; }
+.seat--human .hand-total { font-family: var(--font-mono); font-weight: 700; }
+
+/* Deck sits just off to the side of the dealer, out of the way of
+   the seat arc but still clearly "the source" cards fly from. */
+.table-oval .deck-area {
+    position: absolute;
+    top: 10px;
+    right: 14px;
+    padding: 0;
+    margin: 0;
+    border: none;
+}
+
+@media (max-width: 860px) {
+    /* The absolute-position arc doesn't have room to breathe on
+       narrow screens, so it collapses to a simple stacked column:
+       dealer, then the 2 AI seats, then the human seat, in DOM order. */
+    .table-oval {
+        min-height: auto;
+        border-radius: 16px;
+        padding: 1rem;
+    }
+    .table-oval .deck-area {
+        position: static;
+        margin-bottom: 1rem;
+    }
+    .seat, .seat--dealer, #ai-seat-0, #ai-seat-1, .seat--human {
+        position: static;
+        width: 100%;
+        transform: none;
+        margin-bottom: 1rem;
+    }
+}
+
+.card.small {
+    width: 38px;
+    height: 54px;
+    padding: 3px 4px;
+}
+.card.small .rank { font-size: 0.7rem; }
+.card.small .suit { font-size: 0.9rem; }
+
+/* ---------- Table (dealer / player) ---------- */
+.hand-total {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--cream);
+    font-size: 1rem;
+}
+
+.cards-row {
+    display: flex;
+    gap: 0.5rem;
+    min-height: 84px;
+    flex-wrap: wrap;
+}
+
+.card {
+    width: 56px;
+    height: 78px;
+    background: var(--cream);
+    border-radius: 7px;
+    box-shadow: 0 3px 8px rgba(0,0,0,0.35);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 5px 6px;
+    font-family: var(--font-body);
+    font-weight: 700;
+    color: #1a1a1a;
+    animation: dealIn 0.25s ease;
+    flex-shrink: 0;
+}
+
+.card.red { color: var(--red-suit); }
+
+.card .rank { font-size: 0.95rem; line-height: 1; }
+.card .suit { font-size: 1.3rem; align-self: flex-end; line-height: 1; }
+
+.card.face-down {
+    background: repeating-linear-gradient(135deg, var(--felt-light), var(--felt-light) 6px, var(--felt-dark) 6px, var(--felt-dark) 12px);
+    border: 2px solid var(--gold-soft);
+}
+
+@keyframes dealIn {
+    from { transform: translateY(-14px) scale(0.9); opacity: 0; }
+    to { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+/* ---------- Controls ---------- */
+.controls {
+    display: flex;
+    gap: 0.7rem;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-top: 0.5rem;
+}
+
+.bet-control {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    background: rgba(0,0,0,0.2);
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    padding: 0.5rem 0.8rem;
+}
+
+.bet-control label {
+    font-size: 0.8rem;
+    color: var(--text-dim);
+}
+
+.bet-control input {
+    background: transparent;
+    border: none;
+    color: var(--gold);
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 1rem;
+    width: 80px;
+}
+.bet-control input:focus { outline: none; }
+
+button {
+    font-family: var(--font-body);
+    font-weight: 600;
+    font-size: 0.9rem;
+    padding: 0.65rem 1.3rem;
+    border-radius: 999px;
+    border: none;
+    cursor: pointer;
+    transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+}
+
+button:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.btn-gold {
+    background: var(--gold);
+    color: #241c04;
+}
+.btn-gold:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 18px var(--gold-soft); }
+
+.btn-outline {
+    background: transparent;
+    border: 1px solid var(--panel-border);
+    color: var(--cream);
+}
+.btn-outline:hover:not(:disabled) { border-color: var(--gold); }
+
+.btn-danger {
+    background: transparent;
+    border: 1px solid rgba(226, 86, 79, 0.5);
+    color: var(--loss);
+}
+
+/* ---------- Result banner ---------- */
+.result-banner {
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    font-weight: 700;
+    padding: 0.8rem 1rem;
+    border-radius: 10px;
+    margin-top: 1rem;
+    display: none;
+}
+.result-banner.show { display: block; }
+.result-banner.win { background: rgba(79, 209, 139, 0.15); color: var(--win); }
+.result-banner.loss { background: rgba(226, 86, 79, 0.15); color: var(--loss); }
+.result-banner.push { background: rgba(212, 175, 55, 0.15); color: var(--push); }
+
+/* ---------- Probability dashboard ---------- */
+.stat-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.5rem 0;
+    border-bottom: 1px dashed rgba(255,255,255,0.08);
+    font-size: 0.88rem;
+}
+.stat-row:last-child { border-bottom: none; }
+.stat-row .stat-value {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--gold);
+}
+.stat-row.highlight-row {
+    background: rgba(212, 175, 55, 0.1);
+    border-radius: 6px;
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+    border-bottom-color: transparent;
+}
+.stat-row .stat-subtext {
+    display: block;
+    font-size: 0.68rem;
+    color: var(--text-dim);
+    font-weight: 400;
+    margin-top: 0.15rem;
+}
+
+.bust-gauge {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 0.3rem;
+}
+.bust-gauge__bar {
+    flex: 1;
+    height: 10px;
+    background: rgba(255,255,255,0.08);
+    border-radius: 999px;
+    overflow: hidden;
+}
+.bust-gauge__fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--win), var(--push), var(--loss));
+    transition: width 0.25s ease;
+}
+.bust-gauge__value {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    min-width: 52px;
+    text-align: right;
+}
+
+/* Next-card probability bar chart */
+.rank-chart {
+    display: flex;
+    align-items: flex-end;
+    gap: 4px;
+    height: 90px;
+    margin-top: 0.5rem;
+}
+.rank-bar {
+    flex: 1;
+    background: var(--gold);
+    border-radius: 3px 3px 0 0;
+    min-height: 2px;
+    position: relative;
+    opacity: 0.85;
+    transition: height 0.2s ease;
+}
+.rank-bar:hover { opacity: 1; }
+.rank-labels {
+    display: flex;
+    gap: 4px;
+    margin-top: 4px;
+}
+.rank-labels span {
+    flex: 1;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 0.6rem;
+    color: var(--text-dim);
+}
+
+/* Decision comparison table */
+.decision-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+}
+.decision-table th, .decision-table td {
+    text-align: right;
+    padding: 0.45rem 0.3rem;
+    font-family: var(--font-mono);
+}
+.decision-table th:first-child, .decision-table td:first-child {
+    text-align: left;
+    font-family: var(--font-body);
+}
+.decision-table thead th {
+    color: var(--text-dim);
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    border-bottom: 1px solid var(--panel-border);
+}
+.decision-table tbody tr.recommended {
+    color: var(--win);
+    font-weight: 700;
+}
+.decision-table .ev-positive { color: var(--win); }
+.decision-table .ev-negative { color: var(--loss); }
+.decision-table .ci-text {
+    display: block;
+    font-size: 0.62rem;
+    color: var(--text-dim);
+    font-weight: 400;
+}
+
+/* ---------- Poker chips (bet visual) ---------- */
+.chip-stack {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    margin-top: 0.7rem;
+    min-height: 46px;
+    align-items: flex-end;
+}
+
+.chip-group {
+    position: relative;
+    width: 34px;
+    height: 34px;
+}
+
+.chip {
+    position: absolute;
+    left: 0;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 2px dashed rgba(255,255,255,0.55);
+    box-shadow: 0 2px 5px rgba(0,0,0,0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 0.56rem;
+    font-weight: 700;
+    color: #fff;
+}
+/* Classic casino chip denomination colors */
+.chip--1   { background: #e9e9e9; color: #222; }
+.chip--5   { background: #b5372f; }
+.chip--25  { background: #1e8449; }
+.chip--100 { background: #1c1c1c; border-color: var(--gold); }
+.chip--500 { background: #6c3483; }
+
+.chip-overflow {
+    position: absolute;
+    top: -10px;
+    right: -6px;
+    background: var(--gold);
+    color: #241c04;
+    font-family: var(--font-mono);
+    font-size: 0.58rem;
+    font-weight: 700;
+    padding: 0.05rem 0.3rem;
+    border-radius: 999px;
+}
+
+/* ---------- Session bankroll chart ---------- */
+.bankroll-chart-wrap {
+    width: 100%;
+    height: 210px;
+}
+.bankroll-chart-wrap svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.simulation-launch {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    margin-bottom: 0.9rem;
+    padding-bottom: 0.9rem;
+    border-bottom: 1px dashed rgba(255,255,255,0.1);
+}
+.simulation-launch .muted-note { margin: 0; }
+
+.strategy-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    background: rgba(212, 175, 55, 0.12);
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    padding: 0.6rem 0.9rem;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--gold);
+}
+
+.muted-note {
+    font-size: 0.78rem;
+    color: var(--text-dim);
+    margin-top: 0.6rem;
+    line-height: 1.5;
+}
+
+.shoe-warning {
+    background: rgba(226, 86, 79, 0.15);
+    border: 1px solid rgba(226, 86, 79, 0.4);
+    border-radius: 8px;
+    padding: 0.7rem 0.9rem;
+    font-size: 0.85rem;
+    margin-bottom: 1rem;
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+.shoe-warning.show { display: flex; }
+
+.setup-row {
+    display: flex;
+    gap: 1rem;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: 1rem;
+}
+
+select {
+    background: rgba(0,0,0,0.25);
+    color: var(--cream);
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    padding: 0.5rem 0.7rem;
+    font-family: var(--font-body);
+    font-size: 0.85rem;
+}
+
+.log-list {
+    max-height: 140px;
+    overflow-y: auto;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+}
+.log-list div { padding: 0.25rem 0; border-bottom: 1px dashed rgba(255,255,255,0.06); }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+    <header class="app-header">
+        <div>
+            <h1>♠ BlackJack Analytics</h1>
+            <p class="subtitle">Real-time probability, card counting &amp; decision analysis — every hand</p>
+        </div>
+        <div class="header-stats">
+            <div class="header-stat">
+                <div class="label">Bankroll</div>
+                <div class="value" id="stat-bankroll">$1,000</div>
+            </div>
+            <div class="header-stat">
+                <div class="label">Shoe Remaining</div>
+                <div class="value" id="stat-shoe-remaining">312 / 312</div>
+            </div>
+        </div>
+    </header>
+
+    <div class="setup-row">
+        <div class="bet-control">
+            <label for="decks-select">Decks in shoe</label>
+            <select id="decks-select">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="4">4</option>
+                <option value="6" selected>6</option>
+                <option value="8">8</option>
+            </select>
+        </div>
+        <button class="btn-outline" id="btn-new-shoe">Shuffle new shoe</button>
+    </div>
+
+    <div class="shoe-warning" id="shoe-warning">
+        <span>⚠ Shoe is running low — probabilities become less reliable and real casinos would reshuffle now.</span>
+        <button class="btn-gold" id="btn-reshuffle-now">Reshuffle now</button>
+    </div>
+
+    <div class="layout">
+        <!-- ============================================================
+             LEFT COLUMN — the table itself
+             ============================================================ -->
+        <div>
+            <div class="panel table-panel">
+                <div class="table-oval" id="table-oval">
+                    <div class="deck-area">
+                        <div class="deck-stack" id="deck-stack" title="The shoe">
+                            <div class="deck-layer"></div>
+                            <div class="deck-layer"></div>
+                            <div class="deck-layer"></div>
+                            <div class="deck-count-badge" id="deck-count-badge">312 left</div>
+                        </div>
+                    </div>
+
+                    <div class="seat seat--dealer">
+                        <div class="seat__label">
+                            <span class="seat__name">Dealer</span>
+                            <span class="hand-total" id="dealer-total">—</span>
+                        </div>
+                        <div class="cards-row" id="dealer-cards"></div>
+                    </div>
+
+                    <div class="seat seat--ai" id="ai-seat-0">
+                        <div class="seat__label">
+                            <span class="seat__name">Sam</span>
+                            <span class="seat__status" id="seat-status-0">—</span>
+                        </div>
+                        <div class="seat__cards" id="seat-cards-0"></div>
+                    </div>
+
+                    <div class="seat seat--ai" id="ai-seat-1">
+                        <div class="seat__label">
+                            <span class="seat__name">Devon</span>
+                            <span class="seat__status" id="seat-status-1">—</span>
+                        </div>
+                        <div class="seat__cards" id="seat-cards-1"></div>
+                    </div>
+
+                    <div class="seat seat--human">
+                        <div class="seat__label">
+                            <span class="seat__name">You</span>
+                            <span class="hand-total" id="player-total">—</span>
+                        </div>
+                        <div class="cards-row" id="player-cards"></div>
+                        <div class="chip-stack" id="chip-stack"></div>
+                    </div>
+                </div>
+                <p class="muted-note">
+                    Sam and Devon act before you: Sam conservatively stands on 17+,
+                    while Devon aggressively keeps hitting until 19+ —
+                    every card they draw shrinks the "unseen" pool and sharpens the
+                    probabilities in the panels to the right.
+                </p>
+            </div>
+
+            <div class="panel">
+                <div class="panel__title">Your bet &amp; actions</div>
+                <div class="simulation-launch">
+                    <button class="btn-gold" id="btn-simulate">Simulate 500 hands</button>
+                    <p class="muted-note" id="simulation-note">$1 per player, per hand · Sam stands on 17+, Devon on 19+, You use the live shoe model.</p>
+                </div>
+                <div class="controls">
+                    <div class="bet-control">
+                        <label for="bet-input">Bet $</label>
+                        <input type="number" id="bet-input" value="25" min="1" step="1">
+                    </div>
+                    <button class="btn-gold" id="btn-deal">Deal</button>
+                    <button class="btn-outline" id="btn-hit" disabled>Hit</button>
+                    <button class="btn-outline" id="btn-stand" disabled>Stand</button>
+                    <button class="btn-outline" id="btn-double" disabled>Double Down</button>
+                </div>
+                <div class="result-banner" id="result-banner"></div>
+            </div>
+
+            <div class="panel">
+                <div class="panel__title">
+                    Session bankroll
+                    <span id="bankroll-chart-info" style="color:var(--text-dim); font-weight:400; text-transform:none; letter-spacing:0;"></span>
+                </div>
+                <div class="bankroll-chart-wrap">
+                    <svg id="bankroll-chart" viewBox="0 0 520 210" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Session bankroll over hands"></svg>
+                </div>
+                <p class="muted-note">
+                    Profit after every resolved hand. Simulations compare Sam, Devon, and You
+                    from the same cards and dealer outcomes; manual play shows your bankroll.
+                </p>
+            </div>
+
+            <div class="panel">
+                <div class="panel__title">Hand log</div>
+                <div class="log-list" id="log-list"></div>
+            </div>
+        </div>
+
+        <!-- ============================================================
+             RIGHT COLUMN — real-time probability dashboard
+             ============================================================ -->
+        <div>
+            <div class="panel">
+                <div class="panel__title">Next card probability <span id="rank-chart-remaining"></span></div>
+                <div class="rank-chart" id="rank-chart"></div>
+                <div class="rank-labels" id="rank-labels"></div>
+                <p class="muted-note">
+                    Exact combinatorial odds — computed from exactly what's left in the shoe
+                    (including the dealer's face-down hole card, which is unknown to you and
+                    therefore still part of the "unseen" population).
+                </p>
+            </div>
+
+            <div class="panel">
+                <div class="panel__title">Bust probability if you hit</div>
+                <div class="bust-gauge">
+                    <div class="bust-gauge__bar"><div class="bust-gauge__fill" id="bust-fill" style="width:0%"></div></div>
+                    <div class="bust-gauge__value" id="bust-value">—</div>
+                </div>
+                <p class="muted-note" id="bust-note"></p>
+            </div>
+
+            <div class="panel">
+                <div class="panel__title">Stand vs. Hit — simulated outcome <span id="mc-trials-label"></span></div>
+                <table class="decision-table" id="decision-table">
+                    <thead>
+                        <tr><th>Decision</th><th>Win</th><th>Push</th><th>Loss</th><th>EV / $1 bet</th></tr>
+                    </thead>
+                    <tbody id="decision-tbody">
+                        <tr><td colspan="5" style="text-align:center; color:var(--text-dim);">Deal a hand to see this analysis</td></tr>
+                    </tbody>
+                </table>
+                <p class="muted-note">
+                    Monte Carlo simulation (8,000 trials per decision) sampling the dealer's hidden
+                    card and further draws from the current shoe. "EV" is expected profit/loss per
+                    dollar bet. The small "±" figure under each percentage is its 95% confidence
+                    interval — a reminder that a simulated probability is itself an estimate with
+                    its own margin of error, not an exact answer.
+                </p>
+            </div>
+
+            <div class="panel">
+                <div class="panel__title">
+                    Dealer bust probability by up-card
+                    <span style="color:var(--text-dim); font-weight:400; text-transform:none; letter-spacing:0;">(live, current shoe)</span>
+                </div>
+                <div id="dealer-bust-table">
+                    <p class="muted-note" style="margin-top:0;">Deal a hand to see this table.</p>
+                </div>
+                <p class="muted-note">
+                    Computed fresh from the shoe's current composition (not the fixed
+                    textbook averages) — the highlighted row is this hand's actual dealer
+                    up-card. Watch it drift from the textbook value as the shoe depletes.
+                </p>
+            </div>
+
+            <div class="panel">
+                <div class="panel__title">Card counting &amp; bankroll risk</div>
+                <div class="stat-row"><span>Running count</span><span class="stat-value" id="stat-running-count">0</span></div>
+                <div class="stat-row"><span>Decks remaining (physical shoe)</span><span class="stat-value" id="stat-decks-remaining">—</span></div>
+                <div class="stat-row"><span>True count</span><span class="stat-value" id="stat-true-count">0</span></div>
+                <div class="stat-row"><span>Estimated player edge</span><span class="stat-value" id="stat-edge">—</span></div>
+                <div class="stat-row">
+                    <span>Kelly-suggested bet<span class="stat-subtext">Full Kelly — aggressive</span></span>
+                    <span class="stat-value" id="stat-kelly-full">—</span>
+                </div>
+                <div class="stat-row">
+                    <span>Half-Kelly bet<span class="stat-subtext">More common in practice</span></span>
+                    <span class="stat-value" id="stat-kelly-half">—</span>
+                </div>
+                <div class="stat-row">
+                    <span>Risk of ruin<span class="stat-subtext">Approx. odds of going broke before doubling your bankroll</span></span>
+                    <span class="stat-value" id="stat-risk-of-ruin">—</span>
+                </div>
+                <p class="muted-note">
+                    Hi-Lo assigns +1 to low cards (2–6), 0 to neutral cards (7–9), and −1 to
+                    high cards (10–A). True count = running count ÷ decks remaining (rule of
+                    thumb: each +1 in true count shifts the player's edge by roughly +0.5%).
+                    Kelly and risk-of-ruin figures are simplified approximations — they treat
+                    each hand as an even-money bet biased by your estimated edge, using a
+                    commonly-cited blackjack variance of ~1.3. Real blackjack has variable
+                    payouts (3:2 blackjacks, doubles, splits), so treat these as educational
+                    estimates, not precise bankroll advice.
+                </p>
+            </div>
+
+            <div class="panel">
+                <div class="panel__title">Basic strategy reference</div>
+                <div id="strategy-badge" class="strategy-badge">Deal a hand to see a recommendation</div>
+                <p class="muted-note">
+                    Textbook basic strategy (dealer stands on all 17s), based only on your
+                    total and the dealer's up card — it does not account for the shoe's exact
+                    composition. Compare it to the simulated EV panel above: when the two
+                    disagree, it's usually because the current shoe is unusually rich or poor
+                    in high cards relative to a fresh deck.
+                </p>
+            </div>
+
+            <div class="panel">
+                <div class="panel__title">Theory vs. reality</div>
+                <div class="stat-row"><span>Predicted avg. outcome (model)</span><span class="stat-value" id="stat-predicted-avg">—</span></div>
+                <div class="stat-row"><span>Actual avg. outcome (this session)</span><span class="stat-value" id="stat-actual-avg">—</span></div>
+                <div class="stat-row"><span>Hands tracked</span><span class="stat-value" id="stat-hands-tracked">0</span></div>
+                <p class="muted-note">
+                    "Outcome" scores a win as 1, a push as 0.5, and a loss as 0. Each hand's
+                    "predicted" value is the Monte Carlo estimate at the moment you stood, hit,
+                    or doubled. Early on these two numbers can diverge quite a bit — that's the
+                    Law of Large Numbers: they should converge as more hands are tracked, not
+                    because any single hand gets more predictable, but because averaging shrinks
+                    the noise. (Immediate blackjacks aren't counted — no decision was simulated.)
+                </p>
+            </div>
+        </div>
+    </div>
+</div>
+
+
+<script>
+/* =====================================================================
+   PROBABILITY ENGINE
+   (Identical logic to blackjack_engine.js, verified separately with
+   Node before being embedded here — see project notes.)
+   ===================================================================== */
+
+const RANKS = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"];
+
+// Delay (ms) between individual cards during dealing/hitting animation.
+// Exposed as a plain variable (not a constant) specifically so the
+// automated test harness can set it to 0 — real gameplay uses a
+// pleasant ~350ms pace, but 500 simulated hands at 350ms per card
+// would make the test suite take minutes instead of seconds.
+let dealDelayMs = 350;
+
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+const SUITS = ["♠","♥","♦","♣"];
+
+function nominalValue(rank) {
+    if (rank === "A") return 11;
+    if (["10","J","Q","K"].includes(rank)) return 10;
+    return parseInt(rank, 10);
+}
+
+function hiLoValue(rank) {
+    if (["2","3","4","5","6"].includes(rank)) return 1;
+    if (["10","J","Q","K","A"].includes(rank)) return -1;
+    return 0;
+}
+
+function computeHandValue(values) {
+    let total = values.reduce((a,b) => a+b, 0);
+    let softAces = values.filter(v => v === 11).length;
+    while (total > 21 && softAces > 0) {
+        total -= 10;
+        softAces -= 1;
+    }
+    return { total, isSoft: softAces > 0 };
+}
+
+function tallyRankCounts(cardArray) {
+    const counts = {};
+    RANKS.forEach(r => counts[r] = 0);
+    cardArray.forEach(c => counts[c.rank]++);
+    return counts;
+}
+
+function totalRemaining(counts) {
+    return Object.values(counts).reduce((a,b) => a+b, 0);
+}
+
+function bustProbability(handValues, rankCounts) {
+    const remaining = totalRemaining(rankCounts);
+    if (remaining === 0) return 0;
+    let bustCount = 0;
+    RANKS.forEach(rank => {
+        const count = rankCounts[rank];
+        if (count === 0) return;
+        const newTotal = computeHandValue([...handValues, nominalValue(rank)]).total;
+        if (newTotal > 21) bustCount += count;
+    });
+    return bustCount / remaining;
+}
+
+// Draw a random card from a rank-count map (for simulation only —
+// does not touch the real physical shoe).
+function drawRandomFromCounts(rankCounts) {
+    const remaining = totalRemaining(rankCounts);
+    let r = Math.random() * remaining;
+    for (const rank of RANKS) {
+        const count = rankCounts[rank];
+        if (r < count) return { rank, newCounts: { ...rankCounts, [rank]: count - 1 } };
+        r -= count;
+    }
+    const rank = RANKS[RANKS.length - 1];
+    return { rank, newCounts: { ...rankCounts, [rank]: Math.max(0, rankCounts[rank]-1) } };
+}
+
+function simulateDealerHand(dealerUpValue, rankCounts) {
+    let values = [dealerUpValue];
+    let counts = rankCounts;
+    let draw = drawRandomFromCounts(counts);
+    values.push(nominalValue(draw.rank));
+    counts = draw.newCounts;
+    let hand = computeHandValue(values);
+    while (hand.total < 17) {
+        draw = drawRandomFromCounts(counts);
+        values.push(nominalValue(draw.rank));
+        counts = draw.newCounts;
+        hand = computeHandValue(values);
+    }
+    return hand.total;
+}
+
+function compareStandVsHit(playerValues, dealerUpValue, rankCounts, trials = 8000) {
+    const playerHand = computeHandValue(playerValues);
+    const standResult = { win:0, push:0, loss:0 };
+    const hitResult = { win:0, push:0, loss:0, bust:0 };
+
+    for (let i = 0; i < trials; i++) {
+        const dealerTotalA = simulateDealerHand(dealerUpValue, rankCounts);
+        if (dealerTotalA > 21 || playerHand.total > dealerTotalA) standResult.win++;
+        else if (playerHand.total === dealerTotalA) standResult.push++;
+        else standResult.loss++;
+
+        const draw = drawRandomFromCounts(rankCounts);
+        const newValues = [...playerValues, nominalValue(draw.rank)];
+        const newHand = computeHandValue(newValues);
+        if (newHand.total > 21) {
+            hitResult.bust++; hitResult.loss++;
+        } else {
+            const dealerTotalB = simulateDealerHand(dealerUpValue, draw.newCounts);
+            if (dealerTotalB > 21 || newHand.total > dealerTotalB) hitResult.win++;
+            else if (newHand.total === dealerTotalB) hitResult.push++;
+            else hitResult.loss++;
+        }
+    }
+
+    const toStats = r => ({
+        winProb: r.win/trials, pushProb: r.push/trials, lossProb: r.loss/trials,
+        bustProb: (r.bust||0)/trials, ev: (r.win - r.loss)/trials
+    });
+    return { stand: toStats(standResult), hit: toStats(hitResult) };
+}
+
+/**
+ * 95% confidence interval half-width (margin of error) for a
+ * proportion estimated from `n` independent Monte Carlo trials.
+ * Standard normal-approximation formula: 1.96 * sqrt(p(1-p)/n).
+ *
+ * This exists to be upfront that every simulated percentage in this
+ * app (win/push/loss probabilities, dealer bust rates) is itself an
+ * ESTIMATE with sampling error, not an exact value — running more
+ * trials narrows this margin but never eliminates it.
+ */
+function marginOfError(p, n) {
+    if (n <= 0) return 0;
+    return 1.96 * Math.sqrt((p * (1 - p)) / n);
+}
+
+/**
+ * Kelly Criterion bet sizing: f* = edge / variance.
+ * Tells you what FRACTION of your bankroll to bet, given your
+ * estimated edge and the bet's variance, to maximize long-run
+ * bankroll growth. Returns 0 for a zero-or-negative edge (Kelly
+ * never recommends betting into a disadvantage).
+ *
+ * `edgeDecimal` is the player edge as a decimal (e.g. 0.01 = +1%),
+ * NOT a percentage number.
+ */
+function kellyFraction(edgeDecimal, variance = BLACKJACK_VARIANCE_APPROX) {
+    if (edgeDecimal <= 0) return 0;
+    return edgeDecimal / variance;
+}
+
+/**
+ * Simplified gambler's-ruin approximation: the probability of going
+ * broke before doubling the current bankroll, treating each hand as
+ * a repeated even-money bet biased by the estimated edge.
+ *
+ * This is an EDUCATIONAL APPROXIMATION. Real blackjack bets aren't
+ * literally even-money (blackjacks pay 3:2, doubles/splits change
+ * the amount at risk), so this simplifies all of that away in
+ * exchange for using the clean, classic closed-form gambler's-ruin
+ * formula rather than a much heavier full simulation.
+ *
+ * Returns a probability in [0, 1], or null if inputs don't make sense
+ * (e.g. no bankroll or no bet size).
+ */
+function riskOfRuin(edgeDecimal, bankroll, betSize) {
+    if (!betSize || betSize <= 0 || !bankroll || bankroll <= 0) return null;
+
+    const units = bankroll / betSize;       // starting position, in bet-sized units
+    const target = units * 2;               // "win" boundary: double the bankroll
+    const pWin = Math.min(0.999, Math.max(0.001, 0.5 + edgeDecimal / 2));
+    const qLose = 1 - pWin;
+
+    if (Math.abs(pWin - 0.5) < 1e-9) {
+        // Fair game: classic result P(reach target before 0) = start/target
+        return 1 - (units / target);
+    }
+
+    const ratio = qLose / pWin;
+    const probReachTarget = (1 - Math.pow(ratio, units)) / (1 - Math.pow(ratio, target));
+    return Math.min(1, Math.max(0, 1 - probReachTarget));
+}
+
+/**
+ * Computes, for every possible dealer up-card (2-10, Ace), the
+ * probability the dealer eventually busts — via Monte Carlo
+ * simulation against the CURRENT unseen-card pool, rather than the
+ * fixed textbook table. Returns an object keyed by nominal card value
+ * (2-10, with 11 representing Ace) mapping to a bust probability.
+ */
+function computeDealerBustTable(rankCounts, trialsPerCard = 500) {
+    const results = {};
+    for (let upValue = 2; upValue <= 11; upValue++) {
+        let bustCount = 0;
+        for (let t = 0; t < trialsPerCard; t++) {
+            const finalTotal = simulateDealerHand(upValue, rankCounts);
+            if (finalTotal > 21) bustCount++;
+        }
+        results[upValue] = bustCount / trialsPerCard;
+    }
+    return results;
+}
+
+// Simplified textbook basic strategy (dealer stands on all 17s).
+// Pairs/splitting are out of scope for this build (noted in the UI).
+function basicStrategy(total, isSoft, dealerUp) {
+    if (!isSoft) {
+        if (total <= 8) return "Hit";
+        if (total === 9) return (dealerUp >= 3 && dealerUp <= 6) ? "Double (else Hit)" : "Hit";
+        if (total === 10) return (dealerUp >= 2 && dealerUp <= 9) ? "Double (else Hit)" : "Hit";
+        if (total === 11) return (dealerUp >= 2 && dealerUp <= 10) ? "Double (else Hit)" : "Hit";
+        if (total === 12) return (dealerUp >= 4 && dealerUp <= 6) ? "Stand" : "Hit";
+        if (total >= 13 && total <= 16) return (dealerUp >= 2 && dealerUp <= 6) ? "Stand" : "Hit";
+        return "Stand";
+    } else {
+        if (total === 13 || total === 14) return (dealerUp >= 5 && dealerUp <= 6) ? "Double (else Hit)" : "Hit";
+        if (total === 15 || total === 16) return (dealerUp >= 4 && dealerUp <= 6) ? "Double (else Hit)" : "Hit";
+        if (total === 17) return (dealerUp >= 3 && dealerUp <= 6) ? "Double (else Hit)" : "Hit";
+        if (total === 18) {
+            if (dealerUp >= 3 && dealerUp <= 6) return "Double (else Stand)";
+            if (dealerUp === 2 || dealerUp === 7 || dealerUp === 8) return "Stand";
+            return "Hit";
+        }
+        return "Stand"; // 19+
+    }
+}
+
+/* =====================================================================
+   GAME STATE
+   ===================================================================== */
+
+let shoe = [];              // physical undealt cards, array of {rank, suit}
+let dealerHoleCard = null;  // dealt but face-down — still "unseen" for probability purposes
+let playerCards = [];
+let dealerVisibleCards = [];
+let runningCount = 0;
+let numDecks = 6;
+let bankroll = 1000;
+let currentBet = 25;
+let doubled = false;
+let gameState = "betting";  // betting | player-turn | dealer-turn | hand-over
+let handLog = [];
+
+// --- AI seats (3 additional players) ---------------------------------
+// These play automatically using basic strategy, ACT BEFORE the human
+// player each hand, and their drawn cards are dealt from the same
+// physical shoe as everyone else's. Because dealFaceUpAnimated() (below)
+// removes cards from `shoe` and folds them into `runningCount`
+// regardless of who they're dealt to, these seats' cards automatically
+// shrink the "unseen pool" and sharpen every probability calculation
+// the human sees — no special-case logic needed for that part.
+let aiPlayers = [
+    { name: "Sam",   cards: [], status: "waiting", finalTotal: null, resultLabel: null },
+    { name: "Devon", cards: [], status: "waiting", finalTotal: null, resultLabel: null },
+];
+
+// --- Session-level tracking (persists across hands, resets on page load) ---
+let bankrollHistory = [1000];       // bankroll value after each resolved hand
+let simulationHistories = null;     // {Sam, Devon, You}: cumulative $1-bet profit
+let sessionPredictions = [];        // {predicted, actual} per resolved hand, for the theory-vs-reality panel
+let lastComparison = null;          // most recent compareStandVsHit() result, captured for the theory tracker
+
+// Commonly-cited approximate per-hand variance for flat-betting
+// blackjack (used by the Kelly/risk-of-ruin approximations below).
+// This is a standard textbook constant, not derived per-shoe.
+const BLACKJACK_VARIANCE_APPROX = 1.32;
+
+function buildAndShuffleShoe(decks) {
+    const cards = [];
+    for (let d = 0; d < decks; d++) {
+        RANKS.forEach(rank => SUITS.forEach(suit => cards.push({ rank, suit })));
+    }
+    // Fisher-Yates shuffle
+    for (let i = cards.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [cards[i], cards[j]] = [cards[j], cards[i]];
+    }
+    return cards;
+}
+
+function newShoe() {
+    numDecks = parseInt(document.getElementById("decks-select").value, 10);
+    shoe = buildAndShuffleShoe(numDecks);
+    dealerHoleCard = null;
+    runningCount = 0;
+    resetAIPlayers();
+    document.getElementById("shoe-warning").classList.remove("show");
+    updateShoeStats();
+}
+
+// "Unseen pool" = physical undealt shoe + dealer's hidden hole card
+// (if any). This is the correct population to reason about from the
+// PLAYER's point of view — the hole card is a real, fixed card, but
+// the player doesn't know it, so treating it as part of the unknown
+// population gives honest probabilities.
+function getUnseenRankCounts() {
+    const pool = dealerHoleCard ? [...shoe, dealerHoleCard] : [...shoe];
+    return tallyRankCounts(pool);
+}
+
+function revealHoleCard() {
+    const card = dealerHoleCard;
+    dealerHoleCard = null;
+    runningCount += hiLoValue(card.rank);
+    dealerVisibleCards.push(card);
+    return card;
+}
+
+/* =====================================================================
+   CARD-DEALING ANIMATION
+   Slides a visual card from the deck stack to a destination element
+   using real on-screen coordinates (getBoundingClientRect) and the
+   Web Animations API, which gives us a `.finished` promise we can
+   await — letting the game logic simply "await the card arriving"
+   before moving on to the next one, instead of hand-rolling a timer.
+   ===================================================================== */
+
+function flyCardTo(card, destinationEl, faceDown) {
+    const deckEl = document.getElementById("deck-stack");
+    const deckRect = deckEl.getBoundingClientRect();
+    const destRect = destinationEl.getBoundingClientRect();
+
+    const flying = document.createElement("div");
+    flying.className = "card flying-card" + (faceDown ? " face-down" : " " + suitColor(card.suit));
+    if (!faceDown) {
+        flying.innerHTML = `<div class="rank">${card.rank}</div><div class="suit">${card.suit}</div>`;
+    }
+    document.body.appendChild(flying);
+
+    // Card is dealt real casino style: face-up cards are visible while
+    // sliding (a dealer flops them face up as they slide); only the
+    // dealer's own hole card travels face-down and stays that way.
+    const startX = deckRect.left;
+    const startY = deckRect.top;
+    // Aim slightly right of the destination's current cards so the
+    // landing spot approximates where the new card will actually sit
+    // once it's appended (rather than always landing at the row's
+    // origin, which would stack every arrival in the same spot).
+    const endX = destRect.left + Math.min(destRect.width, 40);
+    const endY = destRect.top;
+
+    const animation = flying.animate(
+        [
+            { transform: `translate(${startX}px, ${startY}px) rotate(0deg)` },
+            { transform: `translate(${endX}px, ${endY}px) rotate(4deg)` },
+        ],
+        { duration: Math.max(dealDelayMs, 1), easing: "ease-out", fill: "forwards" }
+    );
+
+    return animation.finished.then(() => flying.remove());
+}
+
+/**
+ * Deals one face-up card to `targetArray`, animating its flight from
+ * the deck to `destinationEl` first, THEN committing the state change
+ * (shoe pop already happened up front so the flying card shows the
+ * correct face) and re-rendering so the permanent card appears
+ * exactly as the flying copy lands.
+ */
+async function dealFaceUpAnimated(targetArray, destinationEl) {
+    const card = shoe.pop();
+    await flyCardTo(card, destinationEl, false);
+    runningCount += hiLoValue(card.rank);
+    targetArray.push(card);
+    renderHands();
+    updateShoeStats();
+}
+
+/**
+ * Same idea, but for the dealer's face-down hole card: flies face-down
+ * and is stored as the (still-unseen) hole card rather than pushed
+ * into a visible hand array.
+ */
+async function dealFaceDownAnimated(destinationEl) {
+    const card = shoe.pop();
+    await flyCardTo(card, destinationEl, true);
+    dealerHoleCard = card; // not added to runningCount yet — still unseen
+    renderHands();
+    updateShoeStats();
+}
+
+/* =====================================================================
+   RENDERING
+   ===================================================================== */
+
+function suitColor(suit) { return (suit === "♥" || suit === "♦") ? "red" : ""; }
+
+function renderCard(card, faceDown = false, small = false) {
+    const sizeClass = small ? " small" : "";
+    if (faceDown) return `<div class="card${sizeClass} face-down"></div>`;
+    return `<div class="card${sizeClass} ${suitColor(card.suit)}"><div class="rank">${card.rank}</div><div class="suit">${card.suit}</div></div>`;
+}
+
+function renderHands() {
+    const playerDiv = document.getElementById("player-cards");
+    const dealerDiv = document.getElementById("dealer-cards");
+
+    playerDiv.innerHTML = playerCards.map(c => renderCard(c)).join("");
+    dealerDiv.innerHTML = dealerVisibleCards.map(c => renderCard(c)).join("")
+        + (dealerHoleCard ? renderCard(null, true) : "");
+
+    const pHand = computeHandValue(playerCards.map(c => nominalValue(c.rank)));
+    document.getElementById("player-total").textContent = playerCards.length
+        ? `${pHand.total}${pHand.isSoft ? " (soft)" : ""}` : "—";
+
+    if (dealerHoleCard) {
+        // Only show the up-card's value while hole card is hidden
+        const upVal = dealerVisibleCards.length ? nominalValue(dealerVisibleCards[0].rank) : null;
+        document.getElementById("dealer-total").textContent = upVal ? `${upVal} + ?` : "—";
+    } else {
+        const dHand = computeHandValue(dealerVisibleCards.map(c => nominalValue(c.rank)));
+        document.getElementById("dealer-total").textContent = dealerVisibleCards.length
+            ? `${dHand.total}${dHand.isSoft ? " (soft)" : ""}` : "—";
+    }
+
+    renderAIHands();
+}
+
+function renderAIHands() {
+    // Each AI seat is now a fixed element in the semicircle table
+    // layout (see #ai-seat-0/1 in the HTML), rather than a shared
+    // row rebuilt from scratch — so we update each seat's status text
+    // and card contents directly. The seat-cards-N ids stay stable
+    // across renders, which is also what the card-flight animation
+    // (flyCardTo) relies on to find its landing target.
+    aiPlayers.forEach((ai, index) => {
+        const hand = computeHandValue(ai.cards.map(c => nominalValue(c.rank)));
+        const cardsHtml = ai.cards.map(c => renderCard(c, false, true)).join("");
+
+        let statusText, statusClass = "";
+        if (ai.resultLabel) {
+            // Hand is fully resolved against the dealer — show the outcome.
+            statusText = ai.resultLabel;
+            statusClass = ai.resultLabel.toLowerCase();
+        } else if (ai.status === "busted") {
+            statusText = `Busted (${hand.total})`;
+        } else if (ai.status === "stood") {
+            statusText = `Stood on ${hand.total}`;
+        } else if (ai.cards.length) {
+            statusText = `${hand.total}${hand.isSoft ? " soft" : ""}`;
+        } else {
+            statusText = "—";
+        }
+
+        const cardsEl = document.getElementById(`seat-cards-${index}`);
+        const statusEl = document.getElementById(`seat-status-${index}`);
+        if (cardsEl) cardsEl.innerHTML = cardsHtml;
+        if (statusEl) {
+            statusEl.textContent = statusText;
+            statusEl.className = `seat__status ${statusClass}`;
+        }
+    });
+}
+
+/**
+ * Renders a classic poker-chip breakdown of a dollar amount into the
+ * human seat's chip-stack element. Uses a greedy denomination
+ * breakdown (largest chips first) with standard casino chip colors.
+ * Caps the VISUAL chip count per denomination at 5 (with a "×N"
+ * badge for the true count) so a large bet doesn't produce an
+ * unreasonably tall stack of DOM elements.
+ */
+const CHIP_DENOMINATIONS = [500, 100, 25, 5, 1];
+const CHIP_CLASS_BY_DENOM = { 500: "chip--500", 100: "chip--100", 25: "chip--25", 5: "chip--5", 1: "chip--1" };
+
+function renderChipStack(amount) {
+    const container = document.getElementById("chip-stack");
+    if (!container) return;
+
+    let remaining = Math.max(0, Math.round(amount || 0));
+    const groups = [];
+    CHIP_DENOMINATIONS.forEach(denom => {
+        const count = Math.floor(remaining / denom);
+        if (count > 0) {
+            groups.push({ denom, count });
+            remaining -= count * denom;
+        }
+    });
+
+    container.innerHTML = groups.map(g => {
+        const visualCount = Math.min(g.count, 5);
+        const chips = Array.from({ length: visualCount }).map((_, i) =>
+            `<div class="chip ${CHIP_CLASS_BY_DENOM[g.denom]}" style="bottom:${i * 4}px;">${g.denom}</div>`
+        ).join("");
+        const overflow = g.count > 5 ? `<div class="chip-overflow">×${g.count}</div>` : "";
+        return `<div class="chip-group">${chips}${overflow}</div>`;
+    }).join("");
+}
+
+/**
+ * Renders the session bankroll history as a simple SVG line chart.
+ * Deliberately hand-rolled (a handful of <polyline> points) rather
+ * than pulling in a charting library — the data is just one array of
+ * numbers, and a few lines of SVG cover that completely.
+ */
+function renderBankrollChart() {
+    const svg = document.getElementById("bankroll-chart");
+    const info = document.getElementById("bankroll-chart-info");
+    if (!svg) return;
+
+    const w = 520, h = 210;
+    const margin = { left: 54, right: 22, top: 30, bottom: 38 };
+    const plotW = w - margin.left - margin.right;
+    const plotH = h - margin.top - margin.bottom;
+    const history = bankrollHistory;
+
+    const drawChart = (series, yAxisLabel, zeroBased) => {
+        const all = series.flatMap(s => s.values);
+        let rawMin = Math.min(...all, ...(zeroBased ? [0] : []));
+        let rawMax = Math.max(...all, ...(zeroBased ? [0] : []));
+        const rawRange = Math.max(rawMax - rawMin, 1);
+        const tickStep = Math.max(0.5, Math.ceil((rawRange / 4) * 2) / 2);
+        const min = Math.floor(rawMin / tickStep) * tickStep;
+        const max = Math.ceil(rawMax / tickStep) * tickStep || tickStep;
+        const range = Math.max(max - min, tickStep);
+        const count = Math.max(...series.map(s => s.values.length));
+        const x = i => margin.left + (i / Math.max(count - 1, 1)) * plotW;
+        const y = value => margin.top + ((max - value) / range) * plotH;
+        const money = value => `${value < 0 ? "−" : ""}$${Math.abs(value).toFixed(value % 1 ? 1 : 0)}`;
+
+        const yTicks = Array.from({ length: 5 }, (_, i) => max - (range * i / 4));
+        const xTicks = [...new Set([0, .25, .5, .75, 1].map(p => Math.round((count - 1) * p)))];
+        const grid = yTicks.map(value => `
+            <line x1="${margin.left}" y1="${y(value)}" x2="${w-margin.right}" y2="${y(value)}"
+                  stroke="rgba(255,255,255,${Math.abs(value) < .001 ? ".28" : ".09"})" stroke-dasharray="${Math.abs(value) < .001 ? "4,3" : "2,4"}" />
+            <text x="${margin.left-8}" y="${y(value)+3}" text-anchor="end" fill="rgba(245,240,230,.65)" font-size="9" font-family="JetBrains Mono, monospace">${money(value)}</text>
+        `).join("");
+        const xLabels = xTicks.map(index => `
+            <line x1="${x(index)}" y1="${h-margin.bottom}" x2="${x(index)}" y2="${h-margin.bottom+4}" stroke="rgba(245,240,230,.5)" />
+            <text x="${x(index)}" y="${h-margin.bottom+16}" text-anchor="middle" fill="rgba(245,240,230,.65)" font-size="9" font-family="JetBrains Mono, monospace">${index}</text>
+        `).join("");
+        const lines = series.map(s => {
+            const points = s.values.map((v,i) => `${x(i)},${y(v)}`).join(" ");
+            const last = s.values[s.values.length - 1];
+            return `<polyline points="${points}" fill="none" stroke="${s.color}" stroke-width="2.3" stroke-linejoin="round" />
+                <circle cx="${x(s.values.length-1)}" cy="${y(last)}" r="3.5" fill="${s.color}" stroke="var(--felt-dark)" stroke-width="1.5" />`;
+        }).join("");
+        const legend = series.map((s,i) => `<text x="${margin.left+i*90}" y="15" fill="${s.color}" font-size="10" font-weight="700" font-family="Inter, sans-serif">● ${s.name}</text>`).join("");
+
+        svg.innerHTML = `${legend}${grid}${xLabels}
+            <line x1="${margin.left}" y1="${margin.top}" x2="${margin.left}" y2="${h-margin.bottom}" stroke="rgba(245,240,230,.45)" />
+            <line x1="${margin.left}" y1="${h-margin.bottom}" x2="${w-margin.right}" y2="${h-margin.bottom}" stroke="rgba(245,240,230,.45)" />
+            ${lines}
+            <text x="${margin.left+plotW/2}" y="${h-4}" text-anchor="middle" fill="rgba(245,240,230,.72)" font-size="10" font-family="Inter, sans-serif">Hands played</text>
+            <text transform="translate(12 ${margin.top+plotH/2}) rotate(-90)" text-anchor="middle" fill="rgba(245,240,230,.72)" font-size="10" font-family="Inter, sans-serif">${yAxisLabel}</text>`;
+    };
+
+    if (simulationHistories) {
+        const series = [
+            { name: "Sam", values: simulationHistories.Sam, color: "#d4af37" },
+            { name: "Devon", values: simulationHistories.Devon, color: "#e2564f" },
+            { name: "You", values: simulationHistories.You, color: "#4fd18b" },
+        ];
+        drawChart(series, "Cumulative profit", true);
+        if (info) info.textContent = series.map(s => {
+            const gain = s.values[s.values.length - 1];
+            return `${s.name} ${gain >= 0 ? "+" : ""}$${gain.toFixed(1)}`;
+        }).join(" · ");
+        return;
+    }
+
+    if (info) {
+        const delta = history[history.length - 1] - history[0];
+        info.textContent = history.length > 1
+            ? `(${delta >= 0 ? "+" : ""}$${delta} over ${history.length - 1} hand${history.length - 1 === 1 ? "" : "s"})`
+            : "";
+    }
+
+    if (history.length < 2) {
+        svg.innerHTML = `<text x="${w / 2}" y="${h / 2}" fill="#8894a3" font-size="12" text-anchor="middle" font-family="Inter, sans-serif">Play a hand or run the simulation to start tracking</text>`;
+        return;
+    }
+    const endedUp = history[history.length - 1] >= history[0];
+    drawChart([{ name: "You", values: history, color: endedUp ? "#4fd18b" : "#e2564f" }], "Bankroll", false);
+}
+
+/**
+ * Renders the "theory vs. reality" panel: the running average of the
+ * model's PREDICTED outcome (from the Monte Carlo simulation, at the
+ * moment each hand's final decision was made) versus the ACTUAL
+ * average outcome achieved so far this session.
+ */
+function renderTheoryTracker() {
+    const n = sessionPredictions.length;
+    document.getElementById("stat-hands-tracked").textContent = n;
+
+    const predictedEl = document.getElementById("stat-predicted-avg");
+    const actualEl = document.getElementById("stat-actual-avg");
+
+    if (n === 0) {
+        predictedEl.textContent = "—";
+        actualEl.textContent = "—";
+        return;
+    }
+
+    const predictedAvg = sessionPredictions.reduce((sum, p) => sum + p.predicted, 0) / n;
+    const actualAvg = sessionPredictions.reduce((sum, p) => sum + p.actual, 0) / n;
+    predictedEl.textContent = `${(predictedAvg * 100).toFixed(1)}%`;
+    actualEl.textContent = `${(actualAvg * 100).toFixed(1)}%`;
+}
+
+/**
+ * Records one hand's result into the session-level tracking arrays
+ * (bankroll history + theory-vs-reality) and refreshes both panels.
+ * Called from every point in the game flow where a hand is fully
+ * resolved (dealer play-out, a player bust, or an immediate blackjack).
+ *
+ * `predictedWinEquivalent` should be null when no simulation ran for
+ * this hand (e.g. an immediate blackjack) — such hands are recorded
+ * in the bankroll history but excluded from the theory tracker.
+ */
+function recordHandResult(outcomeValue, predictedWinEquivalent) {
+    simulationHistories = null;
+    bankrollHistory.push(bankroll);
+    if (predictedWinEquivalent !== null) {
+        sessionPredictions.push({ predicted: predictedWinEquivalent, actual: outcomeValue });
+    }
+    renderBankrollChart();
+    renderTheoryTracker();
+}
+
+/**
+ * Renders the live dealer-bust-by-up-card table. Highlights the row
+ * matching `highlightValue` (the actual dealer up-card this hand, if
+ * known) so it's easy to compare "the textbook number for this
+ * up-card" against "what the CURRENT shoe composition actually says."
+ */
+function renderDealerBustTable(rankCounts, highlightValue) {
+    const container = document.getElementById("dealer-bust-table");
+    if (!container) return;
+
+    const table = computeDealerBustTable(rankCounts, 500);
+    const labels = { 2:"2", 3:"3", 4:"4", 5:"5", 6:"6", 7:"7", 8:"8", 9:"9", 10:"10 / J / Q / K", 11:"A" };
+
+    container.innerHTML = Object.keys(table).map(v => {
+        const value = Number(v);
+        const p = table[v];
+        const isHighlighted = value === highlightValue;
+        return `<div class="stat-row ${isHighlighted ? "highlight-row" : ""}">
+            <span>${labels[value]}</span>
+            <span class="stat-value">${(p * 100).toFixed(1)}%</span>
+        </div>`;
+    }).join("");
+}
+
+function updateShoeStats() {
+    const unseenCounts = getUnseenRankCounts();
+    const unseenTotal = totalRemaining(unseenCounts);
+    const physicalTotal = shoe.length;
+    const fullShoeSize = numDecks * 52;
+
+    document.getElementById("deck-count-badge").textContent = `${physicalTotal} left`;
+
+    document.getElementById("stat-shoe-remaining").textContent = `${physicalTotal} / ${fullShoeSize}`;
+    document.getElementById("stat-bankroll").textContent = `$${bankroll.toLocaleString()}`;
+
+    const decksRemaining = Math.max(physicalTotal / 52, 0.25); // floor to avoid divide-by-near-zero
+    const trueCount = runningCount / decksRemaining;
+    document.getElementById("stat-running-count").textContent = runningCount > 0 ? `+${runningCount}` : runningCount;
+    document.getElementById("stat-decks-remaining").textContent = decksRemaining.toFixed(1);
+    document.getElementById("stat-true-count").textContent = trueCount > 0 ? `+${trueCount.toFixed(1)}` : trueCount.toFixed(1);
+
+    // Rule-of-thumb edge estimate: baseline house edge ~-0.5%,
+    // shifting roughly +0.5% per +1 true count (standard approximation
+    // taught in card-counting literature, not casino-exact).
+    const estimatedEdge = -0.5 + trueCount * 0.5;
+    const edgeEl = document.getElementById("stat-edge");
+    edgeEl.textContent = `${estimatedEdge >= 0 ? "+" : ""}${estimatedEdge.toFixed(2)}%`;
+    edgeEl.style.color = estimatedEdge >= 0 ? "var(--win)" : "var(--gold)";
+
+    // Kelly Criterion + risk of ruin, derived from the same edge
+    // estimate above. Use the current bet if one is active, otherwise
+    // fall back to whatever's in the bet input field so these numbers
+    // are still meaningful before the first hand is dealt.
+    const edgeDecimal = estimatedEdge / 100;
+    const referenceBet = currentBet || parseInt(document.getElementById("bet-input").value, 10) || 25;
+
+    const kellyFull = kellyFraction(edgeDecimal);
+    const kellyHalf = kellyFull / 2;
+    const kellyFullEl = document.getElementById("stat-kelly-full");
+    const kellyHalfEl = document.getElementById("stat-kelly-half");
+    if (kellyFull > 0) {
+        kellyFullEl.textContent = `$${Math.round(kellyFull * bankroll).toLocaleString()} (${(kellyFull * 100).toFixed(1)}% of bankroll)`;
+        kellyHalfEl.textContent = `$${Math.round(kellyHalf * bankroll).toLocaleString()} (${(kellyHalf * 100).toFixed(1)}% of bankroll)`;
+    } else {
+        kellyFullEl.textContent = "$0 (negative edge)";
+        kellyHalfEl.textContent = "$0 (negative edge)";
+    }
+
+    const ruin = riskOfRuin(edgeDecimal, bankroll, referenceBet);
+    const ruinEl = document.getElementById("stat-risk-of-ruin");
+    ruinEl.textContent = ruin === null ? "—" : `${(ruin * 100).toFixed(1)}%`;
+    ruinEl.style.color = ruin !== null && ruin > 0.5 ? "var(--loss)" : "var(--gold)";
+
+    // Next-card probability chart
+    const chart = document.getElementById("rank-chart");
+    const labels = document.getElementById("rank-labels");
+    const maxProb = Math.max(...RANKS.map(r => unseenCounts[r] / unseenTotal), 0.0001);
+    chart.innerHTML = RANKS.map(r => {
+        const p = unseenCounts[r] / unseenTotal;
+        const heightPct = (p / maxProb) * 100;
+        return `<div class="rank-bar" style="height:${heightPct}%" title="${r}: ${(p*100).toFixed(1)}%"></div>`;
+    }).join("");
+    labels.innerHTML = RANKS.map(r => `<span>${r}</span>`).join("");
+    document.getElementById("rank-chart-remaining").textContent = `(${unseenTotal} unseen cards)`;
+
+    // Low shoe warning — real casinos reshuffle before the shoe runs
+    // out, both for practical dealing reasons and to limit how far a
+    // card counter's edge can run in a single shoe.
+    const warning = document.getElementById("shoe-warning");
+    if (physicalTotal < fullShoeSize * 0.25) warning.classList.add("show");
+    else warning.classList.remove("show");
+}
+
+function updateDecisionPanels() {
+    const bustPanel = document.getElementById("bust-value");
+    const bustFill = document.getElementById("bust-fill");
+    const bustNote = document.getElementById("bust-note");
+    const decisionBody = document.getElementById("decision-tbody");
+    const strategyBadge = document.getElementById("strategy-badge");
+    const dealerBustTableEl = document.getElementById("dealer-bust-table");
+    const trials = 8000;
+    document.getElementById("mc-trials-label").textContent = gameState === "player-turn" ? `(${trials.toLocaleString()} trials)` : "";
+
+    if (gameState !== "player-turn" || playerCards.length === 0) {
+        bustPanel.textContent = "—";
+        bustFill.style.width = "0%";
+        bustNote.textContent = "";
+        decisionBody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--text-dim);">Deal a hand to see this analysis</td></tr>`;
+        strategyBadge.textContent = "Deal a hand to see a recommendation";
+        dealerBustTableEl.innerHTML = `<p class="muted-note" style="margin-top:0;">Deal a hand to see this table.</p>`;
+        lastComparison = null;
+        return;
+    }
+
+    const unseenCounts = getUnseenRankCounts();
+    const playerValues = playerCards.map(c => nominalValue(c.rank));
+    const pHand = computeHandValue(playerValues);
+    const dealerUpValue = nominalValue(dealerVisibleCards[0].rank);
+
+    // Bust probability (exact combinatorics)
+    const pBust = bustProbability(playerValues, unseenCounts);
+    bustPanel.textContent = `${(pBust*100).toFixed(1)}%`;
+    bustFill.style.width = `${(pBust*100).toFixed(1)}%`;
+    bustNote.textContent = pHand.total >= 21
+        ? "You're already at 21 or above — hitting again is not possible."
+        : `Out of ${totalRemaining(unseenCounts)} unseen cards, ${(pBust*100).toFixed(1)}% would bust your current total of ${pHand.total}.`;
+
+    // Monte Carlo comparison — cached in `lastComparison` so the
+    // theory-vs-reality tracker can later look up "what did the model
+    // predict for the decision the player actually made?"
+    const comparison = compareStandVsHit(playerValues, dealerUpValue, unseenCounts, trials);
+    lastComparison = comparison;
+
+    const standBetter = comparison.stand.ev >= comparison.hit.ev;
+    function row(label, stats, isRecommended) {
+        const evClass = stats.ev >= 0 ? "ev-positive" : "ev-negative";
+        const ci = (p) => `<span class="ci-text">±${(marginOfError(p, trials) * 100).toFixed(1)}</span>`;
+        return `<tr class="${isRecommended ? "recommended" : ""}">
+            <td>${label}${isRecommended ? " ★" : ""}</td>
+            <td>${(stats.winProb*100).toFixed(1)}%${ci(stats.winProb)}</td>
+            <td>${(stats.pushProb*100).toFixed(1)}%${ci(stats.pushProb)}</td>
+            <td>${(stats.lossProb*100).toFixed(1)}%${ci(stats.lossProb)}</td>
+            <td class="${evClass}">${stats.ev >= 0 ? "+" : ""}${stats.ev.toFixed(3)}</td>
+        </tr>`;
+    }
+    decisionBody.innerHTML =
+        row("Stand now", comparison.stand, standBetter) +
+        row("Hit once, then stand", comparison.hit, !standBetter);
+
+    // Basic strategy reference
+    const rec = basicStrategy(pHand.total, pHand.isSoft, dealerUpValue);
+    strategyBadge.textContent = `${rec} — ${pHand.total}${pHand.isSoft ? " soft" : " hard"} vs. dealer ${dealerVisibleCards[0].rank}`;
+
+    // Live dealer bust-probability table, highlighting this hand's
+    // actual up-card so the textbook-vs-current-shoe comparison is
+    // easy to see at a glance.
+    renderDealerBustTable(unseenCounts, dealerUpValue);
+}
+
+function addLog(text) {
+    handLog.unshift(text);
+    if (handLog.length > 30) handLog.pop();
+    document.getElementById("log-list").innerHTML = handLog.map(t => `<div>${t}</div>`).join("");
+}
+
+/* =====================================================================
+   GAME FLOW
+   ===================================================================== */
+
+function setControlsForState() {
+    const canDeal = gameState === "betting" || gameState === "hand-over";
+    const playerTurn = gameState === "player-turn";
+    document.getElementById("btn-deal").disabled = !canDeal;
+    document.getElementById("bet-input").disabled = !canDeal;
+    document.getElementById("decks-select").disabled = !canDeal;
+    document.getElementById("btn-hit").disabled = !playerTurn;
+    document.getElementById("btn-stand").disabled = !playerTurn;
+    document.getElementById("btn-double").disabled = !(playerTurn && playerCards.length === 2 && bankroll >= currentBet * 2);
+    document.getElementById("btn-simulate").disabled = !canDeal;
+}
+
+function showResult(type, text) {
+    const el = document.getElementById("result-banner");
+    el.className = `result-banner show ${type}`;
+    el.textContent = text;
+}
+
+function hideResult() {
+    document.getElementById("result-banner").classList.remove("show");
+}
+
+function ensureShoeHasCards(minNeeded = 40) {
+    // With 3 players now drawing cards each hand (human + 2 AI seats)
+    // plus the dealer, a single round can plausibly consume 20-30+
+    // cards if several hands hit repeatedly. 40 gives comfortable
+    // headroom so we never run out of physical cards mid-hand.
+    if (shoe.length < minNeeded) newShoe();
+}
+
+function resetAIPlayers() {
+    aiPlayers.forEach(ai => {
+        ai.cards = [];
+        ai.status = "waiting";
+        ai.finalTotal = null;
+        ai.resultLabel = null;
+    });
+}
+
+/**
+ * Auto-play one AI seat with its named threshold: Sam stands on 17+
+ * and Devon stands on 19+. AI seats never double or split — keeping their behavior
+ * simple keeps the "why did the probabilities move" story simple too:
+ * every card they draw came from a plain hit.
+ *
+ * Each card drawn here comes from dealFaceUpAnimated(), which pops from the
+ * real shoe and updates runningCount — so these draws shrink the
+ * unseen pool for everyone at the table, human included. This function
+ * is async and renders + pauses after each individual hit, so a human
+ * watching the table sees the AI seat's cards actually appear one at
+ * a time rather than jumping straight to the final hand.
+ */
+async function aiPlayHand(ai, dealerUpValue, seatIndex) {
+    let hand = computeHandValue(ai.cards.map(c => nominalValue(c.rank)));
+    const standThreshold = ai.name === "Devon" ? 19 : 17;
+    let safety = 0; // guards against any unexpected infinite loop
+    while (hand.total < standThreshold && safety < 12) {
+        await dealFaceUpAnimated(ai.cards, document.getElementById(`seat-cards-${seatIndex}`));
+        hand = computeHandValue(ai.cards.map(c => nominalValue(c.rank)));
+        safety++;
+    }
+    ai.status = hand.total > 21 ? "busted" : "stood";
+    ai.finalTotal = hand.total;
+    renderHands();
+}
+
+/**
+ * Compare each AI seat's final hand to the dealer's final hand and
+ * label the outcome (Win / Push / Loss). Purely for display — AI
+ * seats don't have a tracked bankroll, only the human does.
+ */
+function resolveAIResultsAgainstDealer(dealerHand) {
+    aiPlayers.forEach(ai => {
+        if (ai.status === "busted") {
+            ai.resultLabel = "Loss";
+            return;
+        }
+        if (dealerHand.total > 21 || ai.finalTotal > dealerHand.total) {
+            ai.resultLabel = "Win";
+        } else if (ai.finalTotal === dealerHand.total) {
+            ai.resultLabel = "Push";
+        } else {
+            ai.resultLabel = "Loss";
+        }
+    });
+}
+
+async function dealHand() {
+    currentBet = Math.max(1, Math.min(bankroll, parseInt(document.getElementById("bet-input").value, 10) || 1));
+    doubled = false;
+    hideResult();
+    ensureShoeHasCards();
+    renderChipStack(currentBet);
+
+    playerCards = [];
+    dealerVisibleCards = [];
+    dealerHoleCard = null;
+    resetAIPlayers();
+
+    // While cards are physically going out, nothing is clickable —
+    // this state exists purely so setControlsForState() can disable
+    // every button during the dealing animation.
+    gameState = "dealing";
+    setControlsForState();
+    renderHands();
+    updateShoeStats();
+    await sleep(dealDelayMs / 2); // brief pause before the first card
+
+    // Real casino dealing order: go around the table ONE card at a
+    // time (not "give player A both their cards, then player B both
+    // of theirs"). Seat order: the 2 AI seats, then the human, then
+    // the dealer — repeated for a second pass. The dealer's second
+    // card is dealt face-down (the hole card). Each seat's cards
+    // array is paired with the actual DOM element the flying card
+    // should land on, so the animation always slides to the right seat.
+    const seatTargets = [
+        { cards: aiPlayers[0].cards, elId: "seat-cards-0" },
+        { cards: aiPlayers[1].cards, elId: "seat-cards-1" },
+        { cards: playerCards, elId: "player-cards" },
+    ];
+
+    for (const target of seatTargets) {
+        await dealFaceUpAnimated(target.cards, document.getElementById(target.elId));
+    }
+    await dealFaceUpAnimated(dealerVisibleCards, document.getElementById("dealer-cards"));
+
+    for (const target of seatTargets) {
+        await dealFaceUpAnimated(target.cards, document.getElementById(target.elId));
+    }
+    await dealFaceDownAnimated(document.getElementById("dealer-cards"));
+
+    const playerHand = computeHandValue(playerCards.map(c => nominalValue(c.rank)));
+    const dealerUpValue = nominalValue(dealerVisibleCards[0].rank);
+    const playerBJ = playerHand.total === 21;
+
+    // American rule: dealer peeks for blackjack if showing Ace or 10-value.
+    let dealerBJ = false;
+    if (dealerUpValue === 11 || dealerUpValue === 10) {
+        const peekHand = computeHandValue([dealerUpValue, nominalValue(dealerHoleCard.rank)]);
+        dealerBJ = peekHand.total === 21;
+    }
+
+    if (playerBJ || dealerBJ) {
+        revealHoleCard();
+        const dealerHand = computeHandValue(dealerVisibleCards.map(c => nominalValue(c.rank)));
+        // AI seats never got a turn in this branch (round ended before
+        // action reached them) — resolve their initial 2-card hands
+        // directly against the dealer's now-revealed hand.
+        aiPlayers.forEach(ai => { ai.finalTotal = computeHandValue(ai.cards.map(c => nominalValue(c.rank))).total; });
+        resolveAIResultsAgainstDealer(dealerHand);
+        renderHands();
+        if (playerBJ && dealerBJ) {
+            addLog(`Push — both had blackjack. Bet $${currentBet} returned.`);
+            showResult("push", "Push — both you and the dealer had blackjack.");
+            recordHandResult(0.5, null);
+        } else if (playerBJ) {
+            const payout = Math.round(currentBet * 1.5);
+            bankroll += payout;
+            addLog(`Blackjack! Won $${payout}.`);
+            showResult("win", `Blackjack! You win $${payout} (3:2 payout).`);
+            recordHandResult(1, null);
+        } else {
+            bankroll -= currentBet;
+            addLog(`Dealer had blackjack. Lost $${currentBet}.`);
+            showResult("loss", "Dealer had blackjack. You lose your bet.");
+            recordHandResult(0, null);
+        }
+        gameState = "hand-over";
+        setControlsForState();
+        renderHands();
+        updateShoeStats();
+        updateDecisionPanels();
+        return;
+    }
+
+    // No immediate blackjack — the 2 AI seats take their turns now,
+    // BEFORE the human, one card at a time (see aiPlayHand). Every
+    // card they draw shrinks the unseen pool and updates the running
+    // count, so by the time the human's probability panels render
+    // below, those numbers already reflect this round's AI activity.
+    for (const [index, ai] of aiPlayers.entries()) {
+        ai.status = "acting";
+        renderHands();
+        await sleep(dealDelayMs / 2);
+        await aiPlayHand(ai, dealerUpValue, index);
+    }
+
+    gameState = "player-turn";
+    renderHands();
+    setControlsForState();
+    updateShoeStats();
+    updateDecisionPanels();
+}
+
+async function playerHit() {
+    await dealFaceUpAnimated(playerCards, document.getElementById("player-cards"));
+    const hand = computeHandValue(playerCards.map(c => nominalValue(c.rank)));
+
+    if (hand.total > 21) {
+        bankroll -= currentBet;
+        addLog(`Busted at ${hand.total}. Lost $${currentBet}.`);
+        showResult("loss", `Bust! Your hand totaled ${hand.total}. You lose $${currentBet}.`);
+        gameState = "hand-over";
+        setControlsForState();
+        // The human's bet is already settled, but the AI seats already
+        // stood/busted earlier this hand and are still waiting on a
+        // result — the dealer has to play out regardless so their
+        // hands can be resolved too.
+        const dealerHand = await playDealerHandOut();
+        resolveAIResultsAgainstDealer(dealerHand);
+        gameState = "hand-over";
+        setControlsForState();
+        // The "hit" branch of the last simulation already accounts for
+        // busting as part of its loss probability, so its winProb is
+        // the right basis for "what the model predicted for hitting."
+        const predicted = lastComparison ? (lastComparison.hit.winProb + 0.5 * lastComparison.hit.pushProb) : null;
+        recordHandResult(0, predicted);
+        updateDecisionPanels();
+        return;
+    }
+    updateDecisionPanels();
+    setControlsForState();
+}
+
+async function playerDouble() {
+    if (bankroll < currentBet * 2) return;
+    doubled = true;
+    currentBet *= 2;
+    renderChipStack(currentBet);
+    await dealFaceUpAnimated(playerCards, document.getElementById("player-cards"));
+
+    const hand = computeHandValue(playerCards.map(c => nominalValue(c.rank)));
+    if (hand.total > 21) {
+        bankroll -= currentBet;
+        addLog(`Doubled down, busted at ${hand.total}. Lost $${currentBet}.`);
+        showResult("loss", `Bust on a double! You lose $${currentBet}.`);
+        gameState = "hand-over";
+        setControlsForState();
+        const dealerHand = await playDealerHandOut();
+        resolveAIResultsAgainstDealer(dealerHand);
+        gameState = "hand-over";
+        setControlsForState();
+        const predicted = lastComparison ? (lastComparison.hit.winProb + 0.5 * lastComparison.hit.pushProb) : null;
+        recordHandResult(0, predicted);
+        updateDecisionPanels();
+    } else {
+        await dealerPlayOut("hit"); // doubling models as "hit once" in the simplified comparison
+    }
+}
+
+async function playerStand() {
+    await dealerPlayOut("stand");
+}
+
+/**
+ * Reveals the dealer's hole card and hits until reaching 17+, one
+ * card at a time with a brief pause + re-render after each — so the
+ * dealer's hand visibly grows card-by-card instead of jumping
+ * straight to its final total.
+ *
+ * Pure "dealer mechanics" only — does not touch bankroll, logs, or
+ * results for either the human or the AI seats. Returns the dealer's
+ * final hand so callers can resolve whichever hands still need it.
+ */
+async function playDealerHandOut() {
+    gameState = "dealer-turn";
+    setControlsForState();
+
+    revealHoleCard();
+    renderHands();
+    updateShoeStats();
+    await sleep(dealDelayMs);
+
+    let dealerHand = computeHandValue(dealerVisibleCards.map(c => nominalValue(c.rank)));
+    while (dealerHand.total < 17) {
+        await dealFaceUpAnimated(dealerVisibleCards, document.getElementById("dealer-cards"));
+        dealerHand = computeHandValue(dealerVisibleCards.map(c => nominalValue(c.rank)));
+    }
+    return dealerHand;
+}
+
+async function dealerPlayOut(actionType = "stand") {
+    const dealerHand = await playDealerHandOut();
+    const playerHand = computeHandValue(playerCards.map(c => nominalValue(c.rank)));
+    resolveAIResultsAgainstDealer(dealerHand);
+
+    // Whichever branch of the last simulation matches the decision the
+    // player actually made ("stand" or a double, modeled as "hit") is
+    // the model's predicted probability for this hand — captured now
+    // for the theory-vs-reality tracker.
+    const predicted = lastComparison
+        ? (lastComparison[actionType].winProb + 0.5 * lastComparison[actionType].pushProb)
+        : null;
+    let actual;
+
+    if (dealerHand.total > 21 || playerHand.total > dealerHand.total) {
+        bankroll += currentBet;
+        addLog(`Won $${currentBet} (player ${playerHand.total} vs dealer ${dealerHand.total > 21 ? "bust" : dealerHand.total}).`);
+        showResult("win", `You win! ${playerHand.total} beats dealer's ${dealerHand.total > 21 ? "bust (" + dealerHand.total + ")" : dealerHand.total}.`);
+        actual = 1;
+    } else if (playerHand.total === dealerHand.total) {
+        addLog(`Push at ${playerHand.total}.`);
+        showResult("push", `Push — both hands totaled ${playerHand.total}.`);
+        actual = 0.5;
+    } else {
+        bankroll -= currentBet;
+        addLog(`Lost $${currentBet} (player ${playerHand.total} vs dealer ${dealerHand.total}).`);
+        showResult("loss", `Dealer wins, ${dealerHand.total} vs your ${playerHand.total}.`);
+        actual = 0;
+    }
+
+    gameState = "hand-over";
+    setControlsForState();
+    updateShoeStats();
+    recordHandResult(actual, predicted);
+    updateDecisionPanels();
+}
+
+/* Fast, no-animation comparison simulation. Every player sees and draws
+   from the same shoe. Sam uses a 17 threshold, Devon a 19 threshold,
+   while You repeatedly choose the higher-EV action from the remaining
+   shoe (including the unknown dealer hole card). */
+async function runStyleSimulation(handCount = 500) {
+    const button = document.getElementById("btn-simulate");
+    const note = document.getElementById("simulation-note");
+    button.disabled = true;
+    gameState = "simulating";
+    setControlsForState();
+
+    const profit = { Sam: 0, Devon: 0, You: 0 };
+    simulationHistories = { Sam: [0], Devon: [0], You: [0] };
+    let simShoe = buildAndShuffleShoe(numDecks);
+    const draw = () => simShoe.pop();
+    const values = cards => cards.map(c => nominalValue(c.rank));
+
+    for (let round = 1; round <= handCount; round++) {
+        if (simShoe.length < 40) simShoe = buildAndShuffleShoe(numDecks);
+        const hands = { Sam: [], Devon: [], You: [] };
+        const dealer = [];
+        for (const name of ["Sam", "Devon", "You"]) hands[name].push(draw());
+        dealer.push(draw());
+        for (const name of ["Sam", "Devon", "You"]) hands[name].push(draw());
+        const hole = draw();
+        const dealerUp = nominalValue(dealer[0].rank);
+
+        const playThreshold = (name, threshold) => {
+            while (computeHandValue(values(hands[name])).total < threshold) hands[name].push(draw());
+        };
+        playThreshold("Sam", 17);
+        playThreshold("Devon", 19);
+
+        let safety = 0;
+        while (computeHandValue(values(hands.You)).total < 21 && safety++ < 10) {
+            const unseen = tallyRankCounts([...simShoe, hole]);
+            const comparison = compareStandVsHit(values(hands.You), dealerUp, unseen, 350);
+            if (comparison.stand.ev >= comparison.hit.ev) break;
+            hands.You.push(draw());
+        }
+
+        dealer.push(hole);
+        while (computeHandValue(values(dealer)).total < 17) dealer.push(draw());
+        const dealerHand = computeHandValue(values(dealer));
+        const dealerBJ = dealer.length === 2 && dealerHand.total === 21;
+
+        for (const name of ["Sam", "Devon", "You"]) {
+            const hand = computeHandValue(values(hands[name]));
+            const blackjack = hands[name].length === 2 && hand.total === 21;
+            let result;
+            if (blackjack && dealerBJ) result = 0;
+            else if (blackjack) result = 1.5;
+            else if (dealerBJ || hand.total > 21) result = -1;
+            else if (dealerHand.total > 21 || hand.total > dealerHand.total) result = 1;
+            else if (hand.total === dealerHand.total) result = 0;
+            else result = -1;
+            profit[name] += result;
+            simulationHistories[name].push(profit[name]);
+        }
+
+        if (round % 25 === 0) {
+            note.textContent = `Simulating… ${round} / ${handCount} hands`;
+            renderBankrollChart();
+            await sleep(0);
+        }
+    }
+
+    note.textContent = `$1 per hand · Final gain — Sam ${profit.Sam >= 0 ? "+" : ""}$${profit.Sam.toFixed(1)}, Devon ${profit.Devon >= 0 ? "+" : ""}$${profit.Devon.toFixed(1)}, You ${profit.You >= 0 ? "+" : ""}$${profit.You.toFixed(1)}`;
+    renderBankrollChart();
+    addLog(`500-hand style simulation: Sam ${profit.Sam >= 0 ? "+" : ""}$${profit.Sam.toFixed(1)}, Devon ${profit.Devon >= 0 ? "+" : ""}$${profit.Devon.toFixed(1)}, You ${profit.You >= 0 ? "+" : ""}$${profit.You.toFixed(1)}.`);
+    gameState = "hand-over";
+    button.disabled = false;
+    setControlsForState();
+}
+
+/* =====================================================================
+   WIRE UP EVENTS
+   ===================================================================== */
+
+document.getElementById("btn-deal").addEventListener("click", async () => {
+    // A new hand can be started from either the initial "betting"
+    // state or after a previous hand has resolved ("hand-over").
+    if (gameState === "betting" || gameState === "hand-over") {
+        await dealHand();
+    }
+});
+document.getElementById("btn-hit").addEventListener("click", playerHit);
+document.getElementById("btn-stand").addEventListener("click", playerStand);
+document.getElementById("btn-double").addEventListener("click", playerDouble);
+document.getElementById("btn-simulate").addEventListener("click", () => runStyleSimulation(500));
+document.getElementById("btn-new-shoe").addEventListener("click", () => { newShoe(); gameState = "betting"; setControlsForState(); renderHands(); updateDecisionPanels(); });
+document.getElementById("btn-reshuffle-now").addEventListener("click", () => { newShoe(); gameState = "betting"; setControlsForState(); renderHands(); updateDecisionPanels(); });
+document.getElementById("bet-input").addEventListener("input", (e) => {
+    renderChipStack(parseInt(e.target.value, 10) || 0);
+});
+
+/* =====================================================================
+   INIT
+   ===================================================================== */
+newShoe();
+gameState = "betting";
+setControlsForState();
+renderHands();
+updateDecisionPanels();
+renderChipStack(parseInt(document.getElementById("bet-input").value, 10) || 25);
+renderBankrollChart();
+renderTheoryTracker();
+</script>
+</body>
+</html>
